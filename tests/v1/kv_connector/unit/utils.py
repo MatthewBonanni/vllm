@@ -1076,6 +1076,9 @@ def fake_remote_layer_meta_tensors(worker, meta, regions, remote_tp_size: int) -
     )
     from vllm.v1.kv_cache_interface import KVCacheLayout
 
+    names = [worker.region_members[local][0] for local, _ in regions]
+    if all(n in meta.layer_meta_tensors and n in worker._layer_views for n in names):
+        return
     tp_size = worker.transfer_tp_size
     layout = KVCacheLayout[meta.kv_cache_layout].layer_view_order
     # Remote blocks per block of ours.
