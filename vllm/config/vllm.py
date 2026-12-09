@@ -2102,6 +2102,15 @@ class VllmConfig:
         ):
             self.attention_config.hisparse_config = HiSparseConfig()
 
+        if (
+            self.attention_config.hisparse_config is not None
+            and self.attention_config.hisparse_layout_config is not None
+        ):
+            raise ValueError(
+                "hisparse_layout_config is for a prefiller without HiSparse; "
+                "remove it or hisparse_config."
+            )
+
         if self.attention_config.hisparse_config is not None:
             if current_platform.get_hisparse_backend_cls() is None:
                 raise ValueError("The current platform does not support HiSparse.")

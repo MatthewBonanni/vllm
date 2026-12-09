@@ -202,6 +202,11 @@ class AttentionConfig:
     with defaults when HiSparseConnector is configured (directly or via
     MultiConnector); set it explicitly only to tune its fields."""
 
+    hisparse_layout_config: HiSparseConfig | None = None
+    """Plan the KV cache groups and blocks a HiSparse decoder with this config
+    plans, but all on the GPU and without enabling HiSparse. Set it on a NIXL
+    prefiller, with the decoder's `hisparse_config`, so their KV caches pair."""
+
     use_non_causal: bool = False
     """Whether to use non-causal (bidirectional) attention."""
 
