@@ -2165,20 +2165,10 @@ class NixlBaseConnectorWorker:
                 "KV cache groups on both sides."
             )
         # The push WRITE path is not validated with split remote blocks.
-        if self._has_mamba and self.use_mla and self._TRANSFER_MODE == "pull":
-            self._split_remote_blocks(nixl_agent_meta)
-        self._check_whole_indexer_pages(nixl_agent_meta.block_size)
-        ratios = self.block_size_ratios.setdefault(
-            engine_id, [1] * len(self._group_spec_types)
-        )
-        for _, local, group in pairs:
-            name = self.region_members[local][0]
-            ratios[group] = view_block_size_ratio(
-                self._layer_views[name][0],
-                deserialize_layer_meta_tensors(
-                    nixl_agent_meta.layer_meta_tensors[name]
-                ),
-            )
+        if self._TRANSFER_MODE == "pull":
+            if self._has_mamba and self.use_mla:
+                self._split_remote_blocks(nixl_agent_meta)
+            self._check_whole_indexer_pages(nixl_agent_meta.block_size)
         stage = self._add_remote_stage(
             nixl_agent_meta, pairs, remote_pp_rank, remote_pp_size
         )
@@ -2228,7 +2218,7 @@ class NixlBaseConnectorWorker:
         )
 
         # The byte ranges of each block moved with each remote rank, per the
-        # specs. A local token block holding `_block_size_ratio` remote ones
+        # specs. A local token block holding `block_size_ratios` remote ones
         # moves as that many; state blocks move whole:
         # remote:               | 0| 1| 2| 3| 4| 5| 6| 7| 8| 9|10|11|12|
         # local origin:|          0|          1|          8|         12|
@@ -2241,6 +2231,17 @@ class NixlBaseConnectorWorker:
                 remote_dcp_size,
                 receiving=self._TRANSFER_MODE == "pull",
             )
+            ratios = self.block_size_ratios.setdefault(
+                engine_id, [1] * len(self._group_spec_types)
+            )
+            for _, local, group in pairs:
+                name = self.region_members[local][0]
+                ratios[group] = view_block_size_ratio(
+                    self._layer_views[name][0],
+                    deserialize_layer_meta_tensors(
+                        nixl_agent_meta.layer_meta_tensors[name]
+                    ),
+                )
             # Every stage adds the ranks its cache groups move with.
             source_ranks = [set(r) for r in self.source_ranks.get(engine_id, [])]
             source_ranks += [set() for _ in self._group_spec_types[len(source_ranks) :]]
@@ -2459,7 +2460,8 @@ class NixlBaseConnectorWorker:
             if sub_blocks_in_last:
                 last_block_id = block_ids[covered_blocks]
                 for cache in attn_caches:
-                    # Attention caches are [B, H, N, C]: tokens on dim 2.
+                    # [B, H, N, C] caches hold tokens on dim 2; byte views
+                    # hold units on dim 1.
                     unit = cache.shape[unit_dim] // block_size_ratio
                     zero_from = sub_blocks_in_last * unit
                     cache[last_block_id].narrow(

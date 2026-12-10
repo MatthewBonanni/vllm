@@ -26,6 +26,7 @@ import threading
 import time
 from collections import defaultdict
 from concurrent.futures import Future
+from types import SimpleNamespace
 from typing import Any, Self
 from unittest.mock import MagicMock, patch
 
@@ -53,6 +54,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.nixl.validation import (
     validate_remote_agent_handshake,
     validate_remote_parallel_config,
 )
+from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager
 from vllm.v1.kv_cache_interface import AttentionSpec
 from vllm.v1.outputs import KVConnectorOutput
 
@@ -423,6 +425,7 @@ class _StubWriterWorker(NixlPushConnectorWorker):
         w._recving_transfers = defaultdict(list)
         w._is_hma_required = False
         w.remote_group_ids = {}
+        w.block_size_ratios = {}
         w.xfer_stats = NixlKVConnectorStats()
         w._has_packed_cache = False
         w._reqs_to_process = set()
@@ -1954,8 +1957,13 @@ def _layer_routing_worker(
     worker.block_size = 16
     worker._has_mamba = False
     worker._is_hma_required = True
-    worker.kv_cache_config = MagicMock(transfer_group_index_by_layer=group_by_layer)
-    worker._group_spec_types = (AttentionSpec,) * (max(group_by_layer.values()) + 1)
+    num_groups = max(group_by_layer.values()) + 1
+    worker.kv_cache_config = MagicMock(
+        transfer_group_index_by_layer=group_by_layer,
+        transfer_groups=[SimpleNamespace(manager_cls=FullAttentionManager)]
+        * num_groups,
+    )
+    worker._group_spec_types = (AttentionSpec,) * num_groups
     worker.transfer_topo = MagicMock()
     worker.region_group_ids = [group_by_layer[layers[0]] for layers in region_layers]
     worker.block_len_per_layer = [128] * len(region_layers)
@@ -1992,6 +2000,7 @@ def _prep_whole_blocks(worker, metadata, pairs, base_addresses) -> list[np.ndarr
 
     worker.nixl_wrapper = MagicMock()
     worker.nixl_wrapper.prep_xfer_dlist.side_effect = prep_xfer_dlist
+    worker.block_size_ratios[engine_id] = [1] * len(worker._group_spec_types)
     worker._prep_descs(metadata, 0, "remote-agent", stage)
     return lists
 
