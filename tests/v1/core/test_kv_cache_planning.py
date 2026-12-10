@@ -190,6 +190,84 @@ def test_hisparse_hma_uses_resolved_gpu_block_size(
     assert scheduler_block_size == hash_block_size == gpu_block_size
 
 
+def test_hisparse_layout_config_plans_decoder_transfer_groups_on_gpu(monkeypatch):
+    monkeypatch.setattr(
+        current_platform,
+        "get_hisparse_backend_cls",
+        lambda: "vllm.v1.hisparse.backend.CUDAHiSparseBackend",
+    )
+    specs = {
+        "model.layers.0.self_attn": full_layer(
+            MLAAttentionSpec(
+                block_size=64,
+                num_kv_heads=1,
+                head_size=576,
+                dtype=torch.bfloat16,
+                cache_role=SparseCacheRole.SPARSE,
+                is_index_group_leader=True,
+            )
+        ),
+        "model.layers.0.self_attn.indexer": full_layer(
+            MLAAttentionSpec(
+                block_size=64,
+                num_kv_heads=1,
+                head_size=128,
+                dtype=torch.bfloat16,
+                cache_role=SparseCacheRole.INDEXER,
+            )
+        ),
+    }
+
+    def engine_config(hisparse_config, hisparse_layout_config):
+        return SimpleNamespace(
+            attention_config=SimpleNamespace(
+                hisparse_config=hisparse_config,
+                hisparse_layout_config=hisparse_layout_config,
+            ),
+            model_config=SimpleNamespace(
+                hf_text_config=SimpleNamespace(index_topk=128), max_model_len=64
+            ),
+            parallel_config=SimpleNamespace(
+                tensor_parallel_size=1,
+                pipeline_parallel_size=1,
+                prefill_context_parallel_size=1,
+                decode_context_parallel_size=1,
+                world_size=1,
+                distributed_executor_backend="mp",
+            ),
+            cache_config=SimpleNamespace(
+                prefix_cache_retention_interval=None,
+                kv_cache_layout=KVCacheLayout.BLHNC.name,
+                get_resolved_kv_cache_layout=lambda: KVCacheLayout.BLHNC,
+            ),
+        )
+
+    decoder = engine_config(HiSparseConfig(device_buffer_size=256), None)
+    prefiller = engine_config(None, HiSparseConfig(device_buffer_size=256))
+    decoder_groups = get_hisparse_kv_cache_groups(decoder, specs)
+    prefiller_groups = get_hisparse_kv_cache_groups(prefiller, specs)
+    assert decoder_groups is not None and prefiller_groups is not None
+
+    def geometry(groups):
+        return [
+            (group.block_size, group.kv_cache_specs)
+            for group in groups
+            if group.enable_kv_transfer
+        ]
+
+    assert geometry(prefiller_groups) == geometry(decoder_groups)
+    assert all(group.enable_kv_transfer for group in prefiller_groups)
+    assert [group.manager_cls for group in prefiller_groups] == [
+        FullAttentionManager,
+        FullAttentionManager,
+    ]
+    cache_config = kv_cache_planning.get_kv_cache_config_from_groups(
+        prefiller, prefiller_groups, num_blocks=7
+    )
+    assert cache_config.hisparse_host_num_blocks is None
+    assert not any(tensor.host_resident for tensor in cache_config.kv_cache_tensors)
+
+
 def test_hisparse_sparse_full_attention_owns_rank_local_complete_kv(monkeypatch):
     from vllm.v1.hisparse.binding import resolve_hisparse_specs
 
