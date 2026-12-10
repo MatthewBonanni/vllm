@@ -164,8 +164,9 @@ def validate_remote_agent_handshake(
     groups_match = worker._groups_match(remote_engine_id)
     if not groups_match and worker._TRANSFER_MODE == "pull":
         # Blocks pair by group pair; these were never validated with a
-        # remote that puts some layer in another cache group.
-        if worker.block_size != nixl_agent_meta.block_size:
+        # remote that puts some layer in another cache group, except for
+        # Mamba hybrids, whose blocks pair by position (HiSparse decoders).
+        if worker.block_size != nixl_agent_meta.block_size and not worker._has_mamba:
             raise NotImplementedError(
                 "Different NIXL cache-group layouts require matching physical "
                 "block sizes"
@@ -191,6 +192,7 @@ def validate_remote_agent_handshake(
         )
     if (
         worker._has_mamba
+        and worker._TRANSFER_MODE != "pull"
         and remote_physical_per_logical != worker._physical_blocks_per_logical_kv_block
         and worker.vllm_config.cache_config.enable_prefix_caching
     ):

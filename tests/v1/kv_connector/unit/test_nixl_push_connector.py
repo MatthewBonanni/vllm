@@ -1992,7 +1992,7 @@ def _prep_whole_blocks(worker, metadata, pairs, base_addresses) -> list[np.ndarr
 
     worker.nixl_wrapper = MagicMock()
     worker.nixl_wrapper.prep_xfer_dlist.side_effect = prep_xfer_dlist
-    worker._prep_descs(metadata, 0, "remote-agent", 1, stage)
+    worker._prep_descs(metadata, 0, "remote-agent", stage)
     return lists
 
 

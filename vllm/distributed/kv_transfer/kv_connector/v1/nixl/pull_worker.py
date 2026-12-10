@@ -20,7 +20,6 @@ from vllm.distributed.kv_transfer.kv_connector.v1.nixl.metadata import (
     ReqId,
     ReqMeta,
 )
-from vllm.distributed.kv_transfer.kv_connector.v1.nixl.utils import _is_attention_spec
 from vllm.logger import init_logger
 
 if TYPE_CHECKING:
@@ -324,7 +323,7 @@ class NixlPullConnectorWorker(NixlBaseConnectorWorker):
                 # A hybrid model's decode may hold one more state block than
                 # its prefill, for the final token it recomputes:
                 # `_apply_prefix_caching` pairs state blocks.
-                if not _is_attention_spec(self._group_spec_types[group]):
+                if self._is_state_group(group):
                     covered[group] = range(len(local))
                     return local, remote
                 assert not replicated or len(local) <= len(remote), (
