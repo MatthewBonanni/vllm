@@ -38,6 +38,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.nixl.worker import (
     NixlConnectorWorker,
 )
 from vllm.utils.math_utils import cdiv
+from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager
 from vllm.v1.kv_cache_interface import (
     AttentionSpec,
     ComponentSpec,
@@ -110,7 +111,10 @@ def _worker(
         for name, layer in layers.items()
     }
     worker.kv_cache_config = SimpleNamespace(
-        transfer_group_index_by_layer={name: i for i, name in enumerate(layers)}
+        transfer_group_index_by_layer={name: i for i, name in enumerate(layers)},
+        transfer_groups=[
+            SimpleNamespace(manager_cls=FullAttentionManager) for _ in layers
+        ],
     )
     worker.region_members = [[name] for name in layers]
     worker._region_by_layer = {name: i for i, name in enumerate(layers)}
@@ -188,6 +192,7 @@ def _map(
     )
     # One cache group per layer.
     worker.source_ranks[_ENGINE] = [tuple(sorted(r)) for r in ranges]
+    worker.block_size_ratios = {_ENGINE: [block_size_ratio] * num_layers}
     return tuple(sorted(set().union(*ranges)))
 
 
@@ -386,6 +391,7 @@ def _prep(worker: NixlConnectorWorker, remote_tp_size: int) -> _DescLists:
     worker.nixl_memory_type = "VRAM"
     stage = remote_stage(worker, _ENGINE)
     stage.region_num_blocks = [8] * num_layers
+    worker.block_size_ratios = {_ENGINE: [1] * num_layers}
     meta = _remote_meta(worker, remote_tp_size)
     for rank in range(remote_tp_size):
         worker._prep_descs(meta, rank, "remote-agent", stage)

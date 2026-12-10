@@ -562,21 +562,6 @@ class NixlBaseConnectorWorker:
             CircularBufferManager,
         )
 
-    def _block_size_ratio(self, group: int, remote_block_size: int) -> int:
-        """How many remote transfer blocks a local transfer block of a token
-        cache group holds. Groups may differ in block size, e.g. a HiSparse
-        decoder's host MLA pool and indexer."""
-        tokens = (
-            self.kv_cache_config.transfer_groups[group].block_size
-            // self._physical_blocks_per_logical_kv_block
-        )
-        if tokens % remote_block_size:
-            raise NotImplementedError(
-                f"Cache group {group} holds {tokens} tokens per block, which "
-                f"remote {remote_block_size}-token blocks do not divide."
-            )
-        return tokens // remote_block_size
-
     def _groups_match(self, engine_id: EngineId) -> bool:
         """Whether every paired layer is in the same cache group on both
         sides."""
@@ -1031,6 +1016,10 @@ class NixlBaseConnectorWorker:
         # Per engine and cache group, the remote cache group its blocks pair
         # with (`_pair_regions`).
         self.remote_group_ids: dict[EngineId, list[int]] = {}
+        # Per engine and cache group, how many remote transfer blocks a local
+        # one holds. Groups may differ, e.g. a HiSparse decoder's host MLA
+        # pool and indexer.
+        self.block_size_ratios: dict[EngineId, list[int]] = {}
 
         self.enforce_compat_hash = self.kv_transfer_config.get_from_extra_config(
             "enforce_handshake_compat", True
@@ -1867,7 +1856,7 @@ class NixlBaseConnectorWorker:
                 (1, 1)
                 if self._is_state_group(group)
                 else (
-                    self._block_size_ratio(group, nixl_agent_meta.block_size),
+                    self.block_size_ratios[nixl_agent_meta.engine_id][group],
                     remote_split,
                 )
             )
@@ -2054,6 +2043,29 @@ class NixlBaseConnectorWorker:
                 }
         self._remote_block_splits[meta.engine_id] = split
 
+    def _check_whole_indexer_pages(self, remote_block_size: int) -> None:
+        """Blocks move in units of `remote_block_size` tokens, which must be
+        whole indexer kernel pages: a page stores its keys, then their
+        scales, so its tokens are not contiguous."""
+        indexers = [
+            name
+            for name, spec in self._layer_specs.items()
+            if isinstance(spec, AttentionSpec)
+            and spec.cache_role is SparseCacheRole.INDEXER
+        ]
+        if not indexers:
+            return
+        layer_type = cast(type[Any], AttentionLayerBase)
+        layers = get_layers_from_vllm_config(self.vllm_config, layer_type, indexers)
+        for name, layer in layers.items():
+            spec = cast(AttentionSpec, self._layer_specs[name])
+            page_tokens = layer.kv_cache.shape[-2] * max(int(spec.tokens_per_state), 1)
+            if remote_block_size % page_tokens:
+                raise NotImplementedError(
+                    f"Remote {remote_block_size}-token blocks split the "
+                    f"{page_tokens}-token kernel pages of indexer {name!r}."
+                )
+
     def add_remote_agent(
         self,
         nixl_agent_meta: NixlAgentMetadata,
@@ -2155,6 +2167,18 @@ class NixlBaseConnectorWorker:
         # The push WRITE path is not validated with split remote blocks.
         if self._has_mamba and self.use_mla and self._TRANSFER_MODE == "pull":
             self._split_remote_blocks(nixl_agent_meta)
+        self._check_whole_indexer_pages(nixl_agent_meta.block_size)
+        ratios = self.block_size_ratios.setdefault(
+            engine_id, [1] * len(self._group_spec_types)
+        )
+        for _, local, group in pairs:
+            name = self.region_members[local][0]
+            ratios[group] = view_block_size_ratio(
+                self._layer_views[name][0],
+                deserialize_layer_meta_tensors(
+                    nixl_agent_meta.layer_meta_tensors[name]
+                ),
+            )
         stage = self._add_remote_stage(
             nixl_agent_meta, pairs, remote_pp_rank, remote_pp_size
         )
@@ -2458,8 +2482,7 @@ class NixlBaseConnectorWorker:
         bytes, `block_stride` apart."""
         region = self._region_by_layer[layer_name]
         cache = self.device_kv_caches[layer_name]
-        storage = torch.empty(0, dtype=torch.uint8, device=cache.device)
-        storage.set_(cache.untyped_storage())
+        storage = cache.new_empty(0, dtype=torch.uint8).set_(cache.untyped_storage())
         return storage.as_strided(
             (self.region_num_blocks[region], self.block_len_per_layer[region]),
             (self.block_stride_per_layer[region], 1),
@@ -2602,7 +2625,7 @@ class NixlBaseConnectorWorker:
                 for g, local_group in enumerate(meta.local_physical_block_ids):
                     if not local_group or self._is_state_group(g):
                         continue
-                    ratio = self._block_size_ratio(g, remote_info.remote_block_size)
+                    ratio = self.block_size_ratios[meta.remote.engine_id][g]
                     # Range of remote-sized sub-blocks the transfer covered;
                     # everything outside it was clipped and must be zeroed.
                     covered_sub_blocks = (
@@ -2958,7 +2981,7 @@ class NixlBaseConnectorWorker:
         """
         assert self.transfer_topo is not None
         remote_info = self.transfer_topo.get_engine_info(engine_id)
-        ratio = self._block_size_ratio(group, remote_info.remote_block_size)
+        ratio = self.block_size_ratios[engine_id][group]
         per_block = self._physical_blocks_per_group[group] * ratio
         remote_per_block = self._remote_physical_blocks_per_group[engine_id][
             remote_group
@@ -3337,6 +3360,7 @@ class NixlBaseConnectorWorker:
         self.dst_num_blocks.pop(engine_id, None)
         self.source_ranks.pop(engine_id, None)
         self.remote_group_ids.pop(engine_id, None)
+        self.block_size_ratios.pop(engine_id, None)
         self._remote_physical_blocks_per_group.pop(engine_id, None)
         self._remote_block_splits.pop(engine_id, None)
         self._push_senders.pop(engine_id, None)

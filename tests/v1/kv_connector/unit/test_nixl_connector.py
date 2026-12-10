@@ -87,7 +87,10 @@ from vllm.platforms.interface import Platform
 from vllm.sampling_params import SamplingParams
 from vllm.v1.attention.backends.registry import MambaAttentionBackendEnum
 from vllm.v1.core.sched.scheduler import Scheduler
-from vllm.v1.core.single_type_kv_cache_manager import CircularBufferManager
+from vllm.v1.core.single_type_kv_cache_manager import (
+    CircularBufferManager,
+    FullAttentionManager,
+)
 from vllm.v1.engine import EngineCoreRequest
 from vllm.v1.engine.core_client import InprocClient
 from vllm.v1.engine.output_processor import OutputProcessor
@@ -2534,6 +2537,10 @@ def test_mixed_memory_local_descriptors_split_by_memory_type():
     worker.nixl_memory_type = "VRAM"
     # Both regions move whole 10-byte blocks with remote rank 0.
     worker._group_spec_types = (AttentionSpec,)
+    worker.kv_cache_config = SimpleNamespace(
+        transfer_groups=[SimpleNamespace(manager_cls=FullAttentionManager)]
+    )
+    worker.block_size_ratios = {"P": [1]}
     stage = remote_stage(worker, "P")
     stage.pairs = region_pairs_by_index(2)
     stage.byte_ranges = [{0: [(0, 0, 10)]}] * 2

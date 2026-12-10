@@ -126,6 +126,7 @@ def region_pull_worker():
     stage = remote_stage(worker, "P")
     # The peer puts both regions in cache group 0; local groups are [0, 1].
     worker.remote_group_ids = {"P": [0, 0]}
+    worker.block_size_ratios = {"P": [1, 1]}
     stage.pairs = region_pairs_by_index(2, groups=[0, 1])
     worker.num_regions = 2
     worker.block_len_per_layer = [1024, 1024]
@@ -414,7 +415,7 @@ def test_region_pull_completion_zeros_only_own_padding(region_pull_worker):
     backing = torch.full((4, 3, 8), 7, dtype=torch.uint8)
     caches = {"host": backing[:, 1], "indexer": backing[:, 2]}
     worker.device_kv_caches = caches
-    worker.region_members = [[name] for name in caches]
+    worker._set_region_layers([[name] for name in caches])
     worker.kv_caches_base_addr = {"D": {0: [c.data_ptr() for c in caches.values()]}}
     worker.region_num_blocks = [4, 4]
     worker.block_len_per_layer = [8, 8]
@@ -612,6 +613,7 @@ def test_pair_blocks_matches_global_dcp_positions(
     worker.dcp_size, worker.dcp_rank = local_dcp_size, local_dcp_rank
     worker._physical_blocks_per_group = [1]
     worker._remote_physical_blocks_per_group = {"remote": [1]}
+    worker.block_size_ratios = {"remote": [1]}
     worker.transfer_topo = MagicMock()
     worker.transfer_topo.block_size_ratio.return_value = 1
     worker.transfer_topo.get_engine_info.return_value.remote_dcp_size = remote_dcp_size
